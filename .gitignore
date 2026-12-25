@@ -1,0 +1,9 @@
+# Never commit answer keys or student work
+*
+!.gitignore
+!README.md
+!requirements.txt
+!exam_scanner.py
+!layout.json
+!answer_sheet.pdf
+!answer_key.example.csv
