@@ -2,33 +2,30 @@
 """PHYS2100: make and grade answer sheets for exams made of problem sets.
 
 Each row on the sheet is one entry: problem (1-10), question (1-5) and answer
-(A-E). A student may submit several sheets, one per test ID. Rows are counted in
-order across all of a student's sheets, and counting stops at the exam total.
-Everything runs on this computer.
+(A-E). The sheet does not show the exam version: you know it from the cover and
+the paper colour, and you name it when grading. Everything runs on this computer.
 
 SETUP (once):
     pip install opencv-python numpy pymupdf reportlab openpyxl
 
 1. MAKE A SHEET
-    python exam_scanner.py make --total 40 --tests 10
+    python exam_scanner.py make --total 40 --versions blue,green,yellow
    --total is the number of questions on each exam (up to 50).
-   Creates answer_sheet.pdf, layout.json and answer_key.csv.
-   answer_sheet.pdf has one page per test, with the test ID already filled in.
-   Insert each page behind the cover of the matching exam. To use your own test
-   IDs, change them in answer_key.csv and run "make" again.
-   Add --blank-test-id for one sheet where students fill in the test ID.
-   Scan only the bubble side.
-   Print at 100% ("actual size"), not "fit to page".
+   Creates answer_sheet.pdf (one page, the same for every version), layout.json
+   and answer_key.csv. Print at 100% ("actual size"), not "fit to page".
 
 2. FILL IN answer_key.csv
-   One line per test ID. Column P3Q2 is problem 3, question 2. Leave a column
-   empty if that question does not exist. "A|C" accepts either answer.
-   Every test must have exactly the total number of questions.
+   One line per version. Name versions as you like (blue, green, 1, 2 ...).
+   Column P3Q2 is problem 3, question 2. Leave a column empty if that question
+   does not exist. "A|C" accepts either answer.
+   Every version must have exactly the total number of questions.
 
-3. SCAN, keeping each student's sheets in the order they were used, then
-    python exam_scanner.py grade scans.pdf
-   Accepts PDFs, images or a folder (files are read in name order).
-   Creates a "graded" folder with:
+3. SORT the sheets by version, scan each stack to its own file (bubble side
+   only, in greyscale or colour), then grade ALL versions in one command:
+    python exam_scanner.py grade blue=blue_scans.pdf green=green_scans.pdf
+   If the key has only one version, the name is not needed:
+    python exam_scanner.py grade scans.pdf --key blue_key.csv
+   Accepts PDFs, images or folders. Creates a "graded" folder with:
      results.xlsx  scores, every row that was read, and question statistics
      review.xlsx   everything the program was not sure about
      marked/       a picture of each sheet showing what was read
@@ -39,7 +36,9 @@ SETUP (once):
      3-2C    problem 3, question 2, answer C
      WRONG   the row counts toward the limit but earns nothing
      BLANK   the row was not used and does not count
-   For ID or TEST, type the full number.
+   For ID, type the full number.
+   For ORDER, type the versions in the order the student used them: blue, green
+   (asked only when a student filled more rows than the limit in total).
 
 Unclear rows count toward the limit and earn 0 until you decide, and the student
 is marked "NEEDS REVIEW". Always hand-check a sample before using scores.
@@ -77,16 +76,15 @@ GAP = 0.25       # an answer must beat the runner-up by this much
 def build_layout(a):
     for name, v, lo, hi in (("problems", a.problems, 2, 10), ("questions", a.questions, 2, 5),
                             ("choices", a.choices, 2, 5), ("id-digits", a.id_digits, 1, 10),
-                            ("test-digits", a.test_digits, 1, 3), ("total", a.total, 2, 50)):
+                            ("total", a.total, 2, 50)):
         if not lo <= v <= hi:
             sys.exit(f"--{name} must be from {lo} to {hi}.")
     if a.total > a.problems * a.questions:
         sys.exit("--total is more than problems x questions.")
     lay = dict(problems=a.problems, questions=a.questions, choices=a.choices,
-               id_digits=a.id_digits, test_digits=a.test_digits, total=a.total, rows=[])
+               id_digits=a.id_digits, total=a.total, rows=[])
     grid = lambda x, n: [[[x + d * 16, 88.0 + v * 11.3] for v in range(10)] for d in range(n)]
     lay["id"] = grid(62.0, a.id_digits)
-    lay["test"] = grid(62.0 + a.id_digits * 16 + 24, a.test_digits)
     half = (a.total + 1) // 2
     step = min(24.0, 500.0 / half)
     for n in range(a.total):
@@ -103,6 +101,12 @@ def names(lay):
             for q in range(1, lay["questions"] + 1)]
 
 
+def norm(v):
+    """Compare version names loosely: "Blue" = "blue", "01" = "1"."""
+    v = str(v or "").strip().lower()
+    return str(int(v)) if v.isdigit() else v
+
+
 def cmd_make(a):
     from reportlab.pdfgen import canvas
     lay = build_layout(a)
@@ -111,15 +115,9 @@ def cmd_make(a):
     c = canvas.Canvas(str(out / "answer_sheet.pdf"), pagesize=(W, H))
     c.setTitle("Answer sheet")
     key = out / "answer_key.csv"
-    ids = [str(t).zfill(a.test_digits) for t in range(1, a.tests + 1)]
-    if key.exists():
-        with open(key, newline="", encoding="utf-8-sig") as f:
-            ids = [t.zfill(a.test_digits) for t in
-                   ((x.get("test_id") or "").strip() for x in csv.DictReader(f)) if t]
-    if not ids or len(set(ids)) < len(ids) or any(
-            not t.isdigit() or len(t) != a.test_digits for t in ids):
-        sys.exit(f"Test IDs must be different numbers of up to {a.test_digits} digits.")
-    tests, ids = ids, ([""] if a.blank_test_id else ids)
+    versions = [v.strip() for v in a.versions.split(",") if v.strip()]
+    if not versions or len({norm(v) for v in versions}) < len(versions) or "=" in a.versions:
+        sys.exit("--versions needs different names separated by commas, without '='.")
 
     def text(x, y, s, size=8.5, font="Helvetica", grey=0.0, align="l"):
         c.setFont(font, size)
@@ -132,58 +130,46 @@ def cmd_make(a):
         c.circle(p[0], H - p[1], R, stroke=1, fill=0)
         text(p[0], p[1] + 2.0, s, 5.6, grey=0.55, align="c")
 
-    for tid in ids:
-        c.setFillGray(0)
-        for x, y in CORNERS:
-            c.rect(x - MARK / 2, H - y - MARK / 2, MARK, MARK, stroke=0, fill=1)
-        ox, oy, os_ = ORIENT
-        text(W / 2, 43, a.title, 13, "Helvetica-Bold", align="c")
-        c.setFillGray(0)
-        c.rect(ox - os_ / 2, H - oy - os_ / 2, os_, os_, stroke=0, fill=1)
+    c.setFillGray(0)
+    for x, y in CORNERS:
+        c.rect(x - MARK / 2, H - y - MARK / 2, MARK, MARK, stroke=0, fill=1)
+    ox, oy, os_ = ORIENT
+    text(W / 2, 43, a.title, 13, "Helvetica-Bold", align="c")
+    c.setFillGray(0)
+    c.rect(ox - os_ / 2, H - oy - os_ / 2, os_, os_, stroke=0, fill=1)
 
-        for label, cols in (("Student ID", lay["id"]), ("Test ID", lay["test"])):
-            text(cols[0][0][0] - 7, 60, label, 9, "Helvetica-Bold")
-            for col in cols:
-                c.setStrokeGray(0.3)
-                c.setLineWidth(0.7)
-                c.rect(col[0][0] - 7, H - 79, 14, 15, stroke=1, fill=0)
-                for v, p in enumerate(col):
-                    if tid and cols is lay["test"]:
-                        if int(tid[lay["test"].index(col)]) == v:
-                            c.setFillGray(0)
-                            c.circle(p[0], H - p[1], R, stroke=0, fill=1)
-                        continue
-                    bubble(p, str(v))
-                if tid and cols is lay["test"]:
-                    text(col[0][0], 76, tid[cols.index(col)], 12, "Helvetica-Bold", align="c")
-        tx = lay["test"][-1][0][0] + 28
-        for i, s in enumerate(["Fill the rows in order from row 1. Do not skip rows.",
-                               "In each row, fill ONE problem, ONE question and ONE answer.",
-                               "You may answer in any order.",
-                               "Fill bubbles completely. Erase changes fully.",
-                               f"Only your first {a.total} rows are graded, across all your sheets."]):
-            text(tx, 84 + i * 14, s, 8.5, "Helvetica-Bold" if i in (0, 4) else "Helvetica")
-        half = (a.total + 1) // 2
-        for n, row in enumerate(lay["rows"], 1):
-            x, y = row["p"][0]
-            text(x - 10, y + 2.8, str(n), 8, "Helvetica-Bold", align="r")
-            if n in (1, half + 1):
-                for g, label in (("p", "Problem"), ("q", "Question"), ("a", "Answer")):
-                    text((row[g][0][0] + row[g][-1][0]) / 2, y - 14, label, 8.5,
-                         "Helvetica-Bold", align="c")
-            for g in "pqa":
-                for k, p in enumerate(row[g], 1):
-                    bubble(p, "ABCDE"[k - 1] if g == "a" else str(k))
-            if ((n - 1) % half + 1) % 5 == 0 and n not in (half, a.total):
-                c.setStrokeGray(0.35)
-                c.setLineWidth(0.5)
-                m = y + (lay["rows"][1]["p"][0][1] - lay["rows"][0]["p"][0][1]) / 2
-                c.line(x - 20, H - m, row["a"][-1][0] + 7, H - m)
-        c.setStrokeGray(0.6)
-        c.line(302, H - 216, 302, H - 742)
-        if tid:
-            text(tx, 160, "The test ID is already filled in. Do not mark it.", 8.5)
-        c.showPage()
+    text(lay["id"][0][0][0] - 7, 60, "Student ID", 9, "Helvetica-Bold")
+    for col in lay["id"]:
+        c.setStrokeGray(0.3)
+        c.setLineWidth(0.7)
+        c.rect(col[0][0] - 7, H - 79, 14, 15, stroke=1, fill=0)
+        for v, p in enumerate(col):
+            bubble(p, str(v))
+    tx = lay["id"][-1][0][0] + 44
+    for i, s in enumerate(["Fill the rows in order from row 1. Do not skip rows.",
+                           "In each row, fill ONE problem, ONE question and ONE answer.",
+                           "You may answer in any order.",
+                           "Fill bubbles completely. Erase changes fully.",
+                           f"Only your first {a.total} rows are graded, across all your sheets."]):
+        text(tx, 84 + i * 14, s, 8.5, "Helvetica-Bold" if i in (0, 4) else "Helvetica")
+    half = (a.total + 1) // 2
+    for n, row in enumerate(lay["rows"], 1):
+        x, y = row["p"][0]
+        text(x - 10, y + 2.8, str(n), 8, "Helvetica-Bold", align="r")
+        if n in (1, half + 1):
+            for g, label in (("p", "Problem"), ("q", "Question"), ("a", "Answer")):
+                text((row[g][0][0] + row[g][-1][0]) / 2, y - 14, label, 8.5,
+                     "Helvetica-Bold", align="c")
+        for g in "pqa":
+            for k, p in enumerate(row[g], 1):
+                bubble(p, "ABCDE"[k - 1] if g == "a" else str(k))
+        if ((n - 1) % half + 1) % 5 == 0 and n not in (half, a.total):
+            c.setStrokeGray(0.35)
+            c.setLineWidth(0.5)
+            m = y + (lay["rows"][1]["p"][0][1] - lay["rows"][0]["p"][0][1]) / 2
+            c.line(x - 20, H - m, row["a"][-1][0] + 7, H - m)
+    c.setStrokeGray(0.6)
+    c.line(302, H - 216, 302, H - 742)
     c.save()
     (out / "layout.json").write_text(json.dumps(lay))
     if key.exists():
@@ -191,9 +177,9 @@ def cmd_make(a):
     else:
         with open(key, "w", newline="") as f:
             w = csv.writer(f)
-            w.writerow(["test_id"] + names(lay))
-            for t in tests:
-                w.writerow([t] + [""] * (a.problems * a.questions))
+            w.writerow(["version"] + names(lay))
+            for v in versions:
+                w.writerow([v] + [""] * (a.problems * a.questions))
     print(f"Created answer_sheet.pdf, layout.json and answer_key.csv in {out.resolve()}")
 
 
@@ -350,9 +336,6 @@ def read_sheet(im, lay):
     out["id"], why = read_number(im, lay["id"])
     if why:
         out["flags"]["ID"] = (out["id"], why)
-    out["test"], why = read_number(im, lay["test"])
-    if why:
-        out["flags"]["TEST"] = (out["test"], why)
     dark = {g: darkness(im, [r[g] for r in lay["rows"]]) for g in "pqa"}
     for n in range(1, len(lay["rows"]) + 1):
         vals = {g: dark[g][n - 1] for g in "pqa"}
@@ -395,39 +378,70 @@ def flag(sh, n, reason):
 
 
 # ---------------------------------------------------------------- grading
-def load_key(path, lay):
-    if not Path(path).exists():
-        sys.exit(f"Answer key not found: {path}")
-    letters, key, bad = set("ABCDE"[:lay["choices"]]), {}, []
+def load_key(paths, lay):
+    key = {}
+    for path in paths:
+        if not Path(path).exists():
+            sys.exit(f"Answer key not found: {path}")
+        read_key(path, lay, key)
+    return key
+
+
+def read_key(path, lay, key):
+    letters, bad, start = set("ABCDE"[:lay["choices"]]), [], len(key)
     with open(path, newline="", encoding="utf-8-sig") as f:
         for row in csv.DictReader(f):
-            t = (row.get("test_id") or "").strip().zfill(lay["test_digits"])
+            t = (row.get("version") or "").strip()
             cells = [(row.get(name) or "") for name in names(lay)]
             if not any(x.strip() for x in cells):
                 continue                              # unused line
-            if t in key:
-                sys.exit(f"Test {t} appears twice in {path}.")
+            if not t:
+                sys.exit(f"A line in {path} has answers but no version name.")
+            if norm(t) in map(norm, key):
+                sys.exit(f"Version {t} appears twice in the answer key.")
             key[t] = {}
             for name, cell in zip(names(lay), cells):
                 if not cell.strip():
                     continue                          # question does not exist
                 good = {x.strip().upper() for x in cell.split("|") if x.strip()}
                 if not good or not good <= letters:
-                    bad.append(f"test {t} {name}")
+                    bad.append(f"version {t} {name}")
                 p, q = map(int, name[1:].split("Q"))
                 if q > 1 and (p, q - 1) not in key[t]:
-                    bad.append(f"test {t} P{p}Q{q - 1}")
+                    bad.append(f"version {t} P{p}Q{q - 1}")
                 key[t][(p, q)] = good
-    if not key:
+    if len(key) == start:
         sys.exit(f"{path} has no answers in it yet.")
     if bad:
         sys.exit("Answer key is missing or has invalid answers for: " + ", ".join(bad[:15])
                  + (" ..." if len(bad) > 15 else ""))
     for t, k in key.items():
         if len(k) != lay["total"]:
-            sys.exit(f"Test {t} has {len(k)} answers in the key, but the exam total is "
+            sys.exit(f"Version {t} has {len(k)} answers in the key, but the exam total is "
                      f"{lay['total']}. Fix the key, or make sheets with the right --total.")
-    return key
+
+
+def find_version(key, label):
+    return next((v for v in key if norm(v) == norm(label)), None)
+
+
+def split_scans(scans, key):
+    """Turn "blue=scans.pdf" into (version, path)."""
+    out = []
+    for item in scans:
+        label, eq, path = item.partition("=")
+        if not eq or Path(item).exists():
+            if len(key) > 1:
+                sys.exit(f"Which version is {item}? Write it as version={item}. "
+                         f"Versions in the key: {', '.join(key)}")
+            out.append((next(iter(key)), item))
+            continue
+        v = find_version(key, label)
+        if v is None:
+            sys.exit(f"Version {label} is not in the answer key. "
+                     f"Versions in the key: {', '.join(key)}")
+        out.append((v, path))
+    return out
 
 
 def load_decisions(path):
@@ -442,11 +456,11 @@ def load_decisions(path):
 
 def apply_decision(sh, item, ans, lay):
     """Apply the instructor's decision. Returns True if it was usable."""
-    if item in ("ID", "TEST"):
-        n = lay["id_digits"] if item == "ID" else lay["test_digits"]
+    if item == "ID":
+        n = lay["id_digits"]
         ans = ans.zfill(n) if ans else ""             # Excel may drop leading zeros
         if ans.isdigit() and len(ans) == n:
-            sh["id" if item == "ID" else "test"] = ans
+            sh["id"] = ans
             return True
         return False
     n = int(item.split()[1])
@@ -462,6 +476,22 @@ def apply_decision(sh, item, ans, lay):
         sh["rows"][n] = ((int(m[1]), int(m[2])), m[3])
         return True
     return False
+
+
+def better_match(sh, key):
+    """Another version whose key fits this sheet much better than its own, if any.
+
+    That means the sheet was scanned in the wrong stack, or the student copied
+    answers that belong to another version.
+    """
+    rows = [(q, a) for q, a in sh["rows"].values() if q and a]
+    hits = {v: sum(a in k.get(q, ()) for q, a in rows) for v, k in key.items()}
+    top = max(hits, key=hits.get)
+    own = hits[sh["test"]]
+    if len(rows) >= 8 and hits[top] >= 0.5 * len(rows) and hits[top] - own >= max(6, 0.3 * len(rows)):
+        return f"answers fit version {top} better ({hits[top]} of {len(rows)} right) " \
+               f"than {sh['test']} ({own})"
+    return ""
 
 
 def draw_marked(sh, lay, path):
@@ -484,6 +514,12 @@ def draw_marked(sh, lay, path):
     cv2.imwrite(str(path), col)
 
 
+def read_all(scans):
+    for version, path in scans:
+        for name, pno, g in pages([path]):
+            yield version, f"{version}/{name}", pno, g
+
+
 def cmd_grade(a):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
@@ -497,7 +533,7 @@ def cmd_grade(a):
     decided = load_decisions(out / "review.xlsx")
     review, students, failed = [], {}, 0
 
-    for name, pno, g in pages(a.scans):
+    for version, name, pno, g in read_all(split_scans(a.scans, key)):
         im = None if g is None else straighten(g)
         if im is not None and alignment(im, lay) < ALIGNED:
             im = None
@@ -508,19 +544,14 @@ def cmd_grade(a):
             continue
         sh = read_sheet(im, lay)
         sh.update(file=name, page=pno, im=im, status={})
-        test = sh["test"]
-        if "TEST" in sh["flags"]:
-            test = decided.get((name, pno, "TEST"), "").zfill(lay["test_digits"])
+        sh["test"] = version
         for n, (q, _) in sh["rows"].items():
-            if q and test in key and q not in key[test]:
-                flag(sh, n, f"test {test} has no {tag(q)}")
-        # A test number with no key is a problem even if it was read clearly.
-        if "TEST" not in sh["flags"] and sh["test"] not in key:
-            sh["flags"]["TEST"] = (sh["test"], "no answer key for this test ID")
+            if q and q not in key[version]:
+                flag(sh, n, f"version {version} has no {tag(q)}")
         for item, (seen, why) in list(sh["flags"].items()):
             ans = decided.get((name, pno, item), "")
             review.append([name, pno, item, seen, why, ans])
-            if apply_decision(sh, item, ans, lay) and (item != "TEST" or sh["test"] in key):
+            if apply_decision(sh, item, ans, lay):
                 del sh["flags"][item]
         who = sh["id"] if "ID" not in sh["flags"] else f"UNCLEAR {sh['id']} ({name} p{pno})"
         students.setdefault(who, []).append(sh)
@@ -530,17 +561,32 @@ def cmd_grade(a):
     ws = wb.active
     ws.title = "Results"
     ws.append(["Student ID", "Score", "Out of", "Percent", "Rows graded", "Extra rows ignored",
-               "Tests used (in order)", "Status", "Notes"])
+               "Versions used", "Status", "Notes"])
     wr = wb.create_sheet("Rows")
-    wr.append(["Student ID", "Count", "Test ID", "Sheet row", "Problem", "Question", "Answer", "Key",
+    wr.append(["Student ID", "Count", "Version", "Sheet row", "Problem", "Question", "Answer", "Key",
                "Result", "File", "Page"])
-    stats = {}
+    stats, orders = {}, 0
     for who, sheets in sorted(students.items()):
         count = extra = score = 0
-        todo, notes, seen = [], [], {}
+        todo, notes, seen, check = [], [], {}, []
+        if len(sheets) > 1 and sum(len(sh["rows"]) for sh in sheets) > limit:
+            # The order matters only when some rows will be ignored.
+            ans = decided.get((who, 0, "ORDER"), "")
+            order = [norm(v) for v in ans.split(",") if v.strip()]
+            review.append([who, 0, "ORDER", ", ".join(
+                f"{sh['test']}: {len(sh['rows'])} rows" for sh in sheets),
+                f"more than {limit} rows in total: which version was used first?", ans])
+            if set(order) == {norm(sh["test"]) for sh in sheets} and len(order) == len(set(order)):
+                sheets.sort(key=lambda sh: order.index(norm(sh["test"])))
+            else:
+                todo.append("ORDER of the sheets")
+                orders += 1
         for sh in sheets:
             label = f"{sh['file']} p{sh['page']}"
-            todo += [f"{k} ({label})" for k in ("ID", "TEST") if k in sh["flags"]]
+            todo += [f"{k} ({label})" for k in ("ID",) if k in sh["flags"]]
+            hint = better_match(sh, key)
+            if hint:
+                check.append(f"{label}: {hint}")
             rows = sorted(sh["rows"])
             if rows and len(rows) < rows[-1]:
                 notes.append(f"skipped rows on {label}")
@@ -554,21 +600,20 @@ def cmd_grade(a):
                     continue
                 count += 1
                 good = set()
-                if f"Row {n}" in sh["flags"] or "TEST" in sh["flags"]:
+                if f"Row {n}" in sh["flags"]:
                     st = "review"
-                    if f"Row {n}" in sh["flags"]:
-                        todo.append(f"Row {n} ({label})")
+                    todo.append(f"Row {n} ({label})")
                 else:
                     good = key[sh["test"]].get(q, set())
                     prior = seen.setdefault((sh["test"], q), [])
                     if q and prior:
                         # Same question twice on one test: never pay twice.
                         st = "wrong"
-                        notes.append(f"{tag(q)} of test {sh['test']} answered twice; "
+                        notes.append(f"{tag(q)} of version {sh['test']} answered twice; "
                                      "only the first counts")
                     else:
                         st = "right" if ans in good else "wrong"
-                        if q:
+                        if q in key[sh["test"]]:
                             s = stats.setdefault((sh["test"], q),
                                                  [0, 0, dict.fromkeys("ABCDE"[:lay["choices"]], 0)])
                             s[0] += 1
@@ -580,25 +625,26 @@ def cmd_grade(a):
                 sh["status"][n] = st
                 wr.append([who, count, sh["test"], n, *(q or (None, None)), ans, "|".join(sorted(good)), st,
                            sh["file"], sh["page"]])
-            draw_marked(sh, lay, out / "marked" / f"{Path(sh['file']).stem}_p{sh['page']}.png")
+            draw_marked(sh, lay, out / "marked" / 
+                        (re.sub(r"[^\w-]+", "_", str(Path(sh["file"]).with_suffix("")))
+                         + f"_p{sh['page']}.png"))
         tests = [sh["test"] for sh in sheets]
         by_q = {}
         for t, q in seen:
             by_q.setdefault(q, set()).add(t)
         again = sorted(q for q, t in by_q.items() if q and len(t) > 1)
         if again:
-            notes.append("same question used on different tests: "
+            notes.append("same question used on different versions: "
                          + ", ".join(map(tag, again)))
         if len(set(tests)) < len(tests):
-            notes.append("two sheets have the same test ID")
+            notes.append("two sheets of the same version")
         if count < limit:
             notes.append(f"only {count} of {limit} rows used")
-        if extra and len(sheets) > 1:
-            notes.append("over the limit: check the sheets were scanned in the order used")
         ws.append([who, score, limit, round(100 * score / limit, 1), count, extra,
                    ", ".join(tests), "NEEDS REVIEW: " + "; ".join(todo) if todo else
+                   "CHECK: " + "; ".join(check) if check else
                    "CHECK: a page may be missing" if failed and count < limit else "OK",
-                   "; ".join(notes)])
+                   "; ".join(notes + (check if todo else []))])
         if ws.cell(ws.max_row, 8).value != "OK":
             ws.cell(ws.max_row, 8).fill = amber
     for r in review:
@@ -607,7 +653,7 @@ def cmd_grade(a):
                       + ["NOT GRADED: rescan or grade by hand"])
             ws.cell(ws.max_row, 8).fill = amber
     w2 = wb.create_sheet("Questions")
-    w2.append(["Test ID", "Problem", "Question", "Key", "Times answered", "% correct"]
+    w2.append(["Version", "Problem", "Question", "Key", "Times answered", "% correct"]
               + list("ABCDE"[:lay["choices"]]))
     for (t, q), (n, right, picks) in sorted(stats.items()):
         w2.append([t, *q, "|".join(sorted(key[t][q])), n, round(100 * right / n, 1)]
@@ -633,7 +679,7 @@ def cmd_grade(a):
         wv.save(out / "review.xlsx")
     except PermissionError:
         sys.exit("Close results.xlsx and review.xlsx, then run this again.")
-    waiting = sum(len(s["flags"]) for ss in students.values() for s in ss)
+    waiting = sum(len(s["flags"]) for ss in students.values() for s in ss) + orders
     print(f"Read {sum(map(len, students.values()))} sheets from {len(students)} students. "
           f"{waiting} items need review. {failed} pages could not be read. See {out.resolve()}")
 
@@ -648,16 +694,14 @@ def main():
     m.add_argument("--questions", type=int, default=5, help="most questions in one problem")
     m.add_argument("--choices", type=int, default=5)
     m.add_argument("--id-digits", type=int, default=9)
-    m.add_argument("--test-digits", type=int, default=2)
     m.add_argument("--title", default="PHYS2100 Fall 2026")
-    m.add_argument("--tests", type=int, default=10, help="lines in the blank answer key")
-    m.add_argument("--blank-test-id", action="store_true",
-                   help="one sheet; students fill in the test ID")
+    m.add_argument("--versions", default=",".join(map(str, range(1, 11))),
+                   help="version names for the blank answer key, separated by commas")
     m.add_argument("--out", default=".")
     m.set_defaults(func=cmd_make)
     g = sub.add_parser("grade", help="grade scanned sheets")
-    g.add_argument("scans", nargs="+")
-    g.add_argument("--key", default="answer_key.csv")
+    g.add_argument("scans", nargs="+", help="version=file, for example blue=scans.pdf")
+    g.add_argument("--key", nargs="+", default=["answer_key.csv"])
     g.add_argument("--layout", default="layout.json")
     g.add_argument("--out", default="graded")
     g.set_defaults(func=cmd_grade)
