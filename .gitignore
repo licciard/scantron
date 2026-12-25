@@ -1,5 +1,6 @@
-# Never commit answer keys or student work
+# Never commit answer keys or student work: everything is blocked except these.
 *
+!*/
 !.gitignore
 !README.md
 !requirements.txt
