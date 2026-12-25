@@ -5,6 +5,10 @@ Each row on the sheet is one entry: problem (1-10), question (1-5) and answer
 (A-E). The sheet does not show the exam version: you know it from the cover and
 the paper colour, and you name it when grading. Everything runs on this computer.
 
+If a student's exam was replaced by another version, both sheets are graded
+together. A problem started on one version is closed on every later version: its
+rows there are ignored and do not use up the row limit.
+
 SETUP (once):
     pip install opencv-python numpy pymupdf reportlab openpyxl
 
@@ -19,6 +23,10 @@ SETUP (once):
    Column P3Q2 is problem 3, question 2. Leave a column empty if that question
    does not exist. "A|C" accepts either answer.
    Every version must have exactly the total number of questions.
+
+   Each problem should have the same number of questions on every version.
+   Before printing the exams, check the key with:
+    python exam_scanner.py check
 
 3. SORT the sheets by version, scan each stack to its own file (bubble side
    only, in greyscale or colour), then grade ALL versions in one command:
@@ -38,7 +46,8 @@ SETUP (once):
      BLANK   the row was not used and does not count
    For ID, type the full number.
    For ORDER, type the versions in the order the student used them: blue, green
-   (asked only when a student filled more rows than the limit in total).
+   (asked only when it matters: the same problem is on two versions, or the
+   student filled more rows than the limit in total).
 
 Unclear rows count toward the limit and earn 0 until you decide, and the student
 is marked "NEEDS REVIEW". Always hand-check a sample before using scores.
@@ -150,8 +159,10 @@ def cmd_make(a):
                            "In each row, fill ONE problem, ONE question and ONE answer.",
                            "You may answer in any order.",
                            "Fill bubbles completely. Erase changes fully.",
-                           f"Only your first {a.total} rows are graded, across all your sheets."]):
-        text(tx, 84 + i * 14, s, 8.5, "Helvetica-Bold" if i in (0, 4) else "Helvetica")
+                           f"Only your first {a.total} rows are graded, across all your sheets.",
+                           "If your exam is replaced, any problem you already started is closed.",
+                           "Answers to a closed problem on the new exam are ignored."]):
+        text(tx, 84 + i * 14, s, 8.5, "Helvetica-Bold" if i in (0, 4, 5) else "Helvetica")
     half = (a.total + 1) // 2
     for n, row in enumerate(lay["rows"], 1):
         x, y = row["p"][0]
@@ -421,6 +432,35 @@ def read_key(path, lay, key):
                      f"{lay['total']}. Fix the key, or make sheets with the right --total.")
 
 
+def uneven(key):
+    """Problems that do not have the same number of questions on every version."""
+    out = []
+    for p in sorted({p for k in key.values() for p, _ in k}):
+        n = {v: sum(x == p for x, _ in k) for v, k in key.items()}
+        if len(set(n.values())) > 1:
+            out.append(f"P{p} (" + ", ".join(f"{v}: {c}" for v, c in n.items()) + ")")
+    return out
+
+
+def warn_uneven(key):
+    bad = uneven(key)
+    if bad:
+        print("WARNING: these problems have different numbers of questions on different "
+              "versions, so a student who changes version may not be able to reach the "
+              "total: " + "; ".join(bad))
+    return not bad
+
+
+def cmd_check(a):
+    if not Path(a.layout).exists():
+        sys.exit(f"{a.layout} not found. Use the layout.json made with your sheet.")
+    lay = json.loads(Path(a.layout).read_text())
+    key = load_key(a.key, lay)
+    if warn_uneven(key):
+        print(f"Answer key is complete: {len(key)} versions ({', '.join(key)}), "
+              f"{lay['total']} questions each, problems match.")
+
+
 def find_version(key, label):
     return next((v for v in key if norm(v) == norm(label)), None)
 
@@ -527,6 +567,7 @@ def cmd_grade(a):
         sys.exit(f"{a.layout} not found. Use the layout.json made with your sheet.")
     lay = json.loads(Path(a.layout).read_text())
     key = load_key(a.key, lay)
+    warn_uneven(key)
     limit = lay["total"]
     out = Path(a.out)
     (out / "marked").mkdir(parents=True, exist_ok=True)
@@ -560,7 +601,7 @@ def cmd_grade(a):
     wb = Workbook()
     ws = wb.active
     ws.title = "Results"
-    ws.append(["Student ID", "Score", "Out of", "Percent", "Rows graded", "Extra rows ignored",
+    ws.append(["Student ID", "Score", "Out of", "Percent", "Rows graded", "Rows ignored",
                "Versions used", "Status", "Notes"])
     wr = wb.create_sheet("Rows")
     wr.append(["Student ID", "Count", "Version", "Sheet row", "Problem", "Question", "Answer", "Key",
@@ -569,18 +610,28 @@ def cmd_grade(a):
     for who, sheets in sorted(students.items()):
         count = extra = score = 0
         todo, notes, seen, check = [], [], {}, []
-        if len(sheets) > 1 and sum(len(sh["rows"]) for sh in sheets) > limit:
+        on = {}                                       # problem -> versions it appears on
+        for sh in sheets:
+            for q, _ in sh["rows"].values():
+                if q:
+                    on.setdefault(q[0], set()).add(sh["test"])
+        shared = sorted(p for p, v in on.items() if len(v) > 1)
+        too_many = sum(len(sh["rows"]) for sh in sheets) > limit
+        if len(sheets) > 1 and (shared or too_many):
             # The order matters only when some rows will be ignored.
+            why = ["on more than one version: " + ", ".join(f"P{p}" for p in shared)] if shared else []
+            why += [f"more than {limit} rows in total"] if too_many else []
             ans = decided.get((who, 0, "ORDER"), "")
             order = [norm(v) for v in ans.split(",") if v.strip()]
             review.append([who, 0, "ORDER", ", ".join(
                 f"{sh['test']}: {len(sh['rows'])} rows" for sh in sheets),
-                f"more than {limit} rows in total: which version was used first?", ans])
+                "; ".join(why) + ". Which version was used first?", ans])
             if set(order) == {norm(sh["test"]) for sh in sheets} and len(order) == len(set(order)):
                 sheets.sort(key=lambda sh: order.index(norm(sh["test"])))
             else:
                 todo.append("ORDER of the sheets")
                 orders += 1
+        started, closed = {}, {}                      # problem -> version it was started on
         for sh in sheets:
             label = f"{sh['file']} p{sh['page']}"
             todo += [f"{k} ({label})" for k in ("ID",) if k in sh["flags"]]
@@ -592,6 +643,15 @@ def cmd_grade(a):
                 notes.append(f"skipped rows on {label}")
             for n in rows:
                 q, ans = sh["rows"][n]
+                if q and f"Row {n}" not in sh["flags"] \
+                        and started.get(q[0], sh["test"]) != sh["test"]:
+                    extra += 1
+                    closed[q[0]] = closed.get(q[0], 0) + 1
+                    sh["status"][n] = "extra"
+                    wr.append([who, None, sh["test"], n, *q, ans, "",
+                               f"ignored: problem started on {started[q[0]]}",
+                               sh["file"], sh["page"]])
+                    continue
                 if count >= limit:
                     extra += 1
                     sh["status"][n] = "extra"
@@ -599,6 +659,8 @@ def cmd_grade(a):
                                sh["file"], sh["page"]])
                     continue
                 count += 1
+                if q:
+                    started.setdefault(q[0], sh["test"])
                 good = set()
                 if f"Row {n}" in sh["flags"]:
                     st = "review"
@@ -629,13 +691,9 @@ def cmd_grade(a):
                         (re.sub(r"[^\w-]+", "_", str(Path(sh["file"]).with_suffix("")))
                          + f"_p{sh['page']}.png"))
         tests = [sh["test"] for sh in sheets]
-        by_q = {}
-        for t, q in seen:
-            by_q.setdefault(q, set()).add(t)
-        again = sorted(q for q, t in by_q.items() if q and len(t) > 1)
-        if again:
-            notes.append("same question used on different versions: "
-                         + ", ".join(map(tag, again)))
+        if closed:
+            notes.append("closed problems answered again, ignored: " + ", ".join(
+                f"P{p} ({n} row{'s' if n > 1 else ''})" for p, n in sorted(closed.items())))
         if len(set(tests)) < len(tests):
             notes.append("two sheets of the same version")
         if count < limit:
@@ -664,7 +722,7 @@ def cmd_grade(a):
     rv.append(["File", "Page", "Item", "What was read", "Why it is flagged", "Your decision"])
     for r in review:
         rv.append(r)
-    for w_, widths in ((ws, dict(A=16, E=12, F=18, G=22, H=44, I=60)), (wr, dict(A=16, I=20, J=20)),
+    for w_, widths in ((ws, dict(A=16, E=12, F=18, G=22, H=44, I=60)), (wr, dict(A=16, I=32, J=20)),
                        (rv, dict(A=22, D=18, E=56, F=16))):
         for k, v in widths.items():
             w_.column_dimensions[k].width = v
@@ -705,6 +763,10 @@ def main():
     g.add_argument("--layout", default="layout.json")
     g.add_argument("--out", default="graded")
     g.set_defaults(func=cmd_grade)
+    k = sub.add_parser("check", help="check the answer key before the exam")
+    k.add_argument("--key", nargs="+", default=["answer_key.csv"])
+    k.add_argument("--layout", default="layout.json")
+    k.set_defaults(func=cmd_check)
     a = p.parse_args()
     a.func(a)
 

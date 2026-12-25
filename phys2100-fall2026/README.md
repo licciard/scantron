@@ -4,6 +4,15 @@ Ten problem sets with 3 to 5 questions each, 40 questions in total. Each row on 
 
 **The sheet does not show the exam version.** The version is known from the cover and the paper colour, and you name it when grading.
 
+## When an exam is replaced
+
+A student who returns from the washroom gets a different version and continues on a new sheet. Both sheets are graded together.
+
+- A problem started on one version is **closed** on every later version, even if it was only partly answered.
+- Answers to a closed problem are ignored and do not use up one of the 40 rows.
+
+Log every replacement (student number, old version, new version, time). The program asks for the order when it matters.
+
 ## Make the sheet
 
     python exam_scanner.py make --total 40
@@ -14,7 +23,9 @@ Print at 100% size, on light-coloured paper. Keep staples off the black corner s
 
 ## Fill in the answer key
 
-Copy `answer_key.example.csv` to `answer_key.csv`. Use one line per version, and name versions as you like (`blue`, `green`, `1`, `2`). `P3Q2` is problem 3, question 2. Leave a column empty if that question does not exist. `A|C` accepts either answer. Every version must have exactly the total number of questions.
+Copy `answer_key.example.csv` to `answer_key.csv`. Use one line per version, and name versions as you like (`blue`, `green`, `1`, `2`). `P3Q2` is problem 3, question 2. Leave a column empty if that question does not exist. `A|C` accepts either answer. Every version must have exactly the total number of questions, and each problem should have the same number of questions on every version. Before printing the exams, check it:
+
+    python exam_scanner.py check
 
 ## Grade
 
@@ -36,7 +47,7 @@ Decisions:
 - `3-2C`: problem 3, question 2, answer C
 - `WRONG`: the row counts but earns nothing
 - `BLANK`: the row does not count
-- `ORDER`: type the versions in the order the student used them, such as `blue, green`. This is asked only when a student filled more than 40 rows in total.
+- `ORDER`: type the versions in the order the student used them, such as `blue, green`. This is asked only when the same problem appears on two versions, or a student filled more than 40 rows in total.
 
 A status of "answers fit version green better" means the sheet was scanned in the wrong stack, or the answers belong to another version. It is a reason to look, not proof of cheating.
 
